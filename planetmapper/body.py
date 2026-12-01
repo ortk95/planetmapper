@@ -9,21 +9,14 @@ from typing import (
     Iterable,
     Literal,
     ParamSpec,
+    Self,
     Sequence,
     TypedDict,
     TypeVar,
+    Unpack,
     cast,
     overload,
 )
-
-try:
-    from typing import Unpack
-except ImportError:
-    from typing_extensions import Unpack
-try:
-    from typing import Self
-except ImportError:
-    from typing_extensions import Self
 
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
