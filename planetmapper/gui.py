@@ -3522,7 +3522,7 @@ class CancelSave(Exception):
     pass
 
 
-class SaveProgressHookGUI(progress._SaveProgressHook):
+class SaveProgressHookGUI(progress._SaveProgressHook, ABC):
     def __init__(
         self,
         label: ttk.Label,
@@ -5033,7 +5033,7 @@ class PlotOutlinedTextSetting(ArtistSetting):
         return True
 
 
-class GenericOtherBodySetting(ArtistSetting):
+class GenericOtherBodySetting(ArtistSetting, ABC):
     def add_other_body_menu_setting(self):
         label = (
             'List other bodies of interest to '

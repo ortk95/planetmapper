@@ -152,7 +152,7 @@ class _SaveProgressHook(ProgressHook):
     def get_description(self) -> str: ...
 
 
-class _SaveNavProgressHook(_SaveProgressHook):
+class _SaveNavProgressHook(_SaveProgressHook, ABC):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.weights: dict[str, float] = {
@@ -174,7 +174,7 @@ class _SaveNavProgressHook(_SaveProgressHook):
         return 'Saving observation'
 
 
-class _SaveMapProgressHook(_SaveProgressHook):
+class _SaveMapProgressHook(_SaveProgressHook, ABC):
     def __init__(self, n_wavelengths: int, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.n_wavelengths = n_wavelengths
@@ -198,7 +198,7 @@ class _SaveMapProgressHook(_SaveProgressHook):
         return 'Saving map'
 
 
-class _SaveProgressHookCLI(_SaveProgressHook):
+class _SaveProgressHookCLI(_SaveProgressHook, ABC):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.bar = tqdm.tqdm(
