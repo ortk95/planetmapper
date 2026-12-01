@@ -12,9 +12,11 @@ General solutions
 :ref:`Update PlanetMapper <updating_planetmapper>` to make sure you are running the latest version. It is possible that your bug may have been fixed in a recent update (you can also check the release notes for each version `on GitHub <https://github.com/ortk95/planetmapper/releases>`_).
 
 
+.. _installation issues:
+
 Installation issues
 ===================
-PlanetMapper requires a minimum Python version of 3.10, so if you get `ERROR: No matching distribution found for planetmapper` when trying to :ref:`install PlanetMapper <installation>`, it is likely that your python version is too old. You can check your Python version by running `python3 --version` in a terminal.
+The latest version of PlanetMapper requires a minimum Python version of 3.11, so if you get `ERROR: No matching distribution found for planetmapper` when trying to :ref:`install PlanetMapper <installation>`, it is likely that `your python version is too old <https://devguide.python.org/versions/>`_. You can check your Python version by running `python3 --version` in a terminal.
 
 
 `ContentTooShortError` when downloading SPICE kernels
