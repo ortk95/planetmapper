@@ -4374,7 +4374,6 @@ def _extract_map_kwargs_from_dict(
     Returns:
         Tuple containing a dictionary of map kwargs and a dictionary of other kwargs.
     """
-    # pylint: disable-next=no-member
     map_keys = set(MapKwargs.__optional_keys__) | set(MapKwargs.__required_keys__)
     map_kwargs = MapKwargs()
     other_kwargs = {}

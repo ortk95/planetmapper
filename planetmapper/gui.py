@@ -1933,6 +1933,7 @@ class GUI:
     def get_plot_background(self) -> tuple:
         if (
             self._plot_background is None
+            # pylint: disable-next=comparison-with-callable
             or self._plot_background[1].bounds != self.fig.bbox.bounds  # type: ignore
         ):
             self.copy_plot_background()
