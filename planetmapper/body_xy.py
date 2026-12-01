@@ -4,16 +4,17 @@ import io
 import math
 import warnings
 from collections.abc import Iterator
-from typing import Any, Callable, Literal, NamedTuple, Protocol, TypedDict, cast
-
-try:
-    from typing import Unpack
-except ImportError:
-    from typing_extensions import Unpack
-try:
-    from typing import Self
-except ImportError:
-    from typing_extensions import Self
+from typing import (
+    Any,
+    Callable,
+    Literal,
+    NamedTuple,
+    Protocol,
+    Self,
+    TypedDict,
+    Unpack,
+    cast,
+)
 
 import matplotlib.patches
 import matplotlib.pyplot as plt

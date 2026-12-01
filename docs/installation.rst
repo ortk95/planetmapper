@@ -14,7 +14,7 @@ or with `conda <https://anaconda.org/channels/conda-forge/packages/planetmapper/
 
     conda install -c conda-forge planetmapper
 
-This will automatically install PlanetMapper, along with any dependencies (e.g. NumPy and Astropy) that you do not already have installed. Note that PlanetMapper requires a minimum Python version of 3.10.
+This will automatically install PlanetMapper, along with any dependencies (e.g. NumPy and Astropy) that you do not already have installed. Note that the latest version of PlanetMapper requires a :ref:`minimum Python version of 3.11 <installation issues>`.
 
 .. _updating_planetmapper:
 

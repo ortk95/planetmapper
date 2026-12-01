@@ -7,6 +7,5 @@ scipy<=1.18.1
 photutils<=3.1.1
 tqdm<=4.70.1
 pyproj<=3.8.0
-typing-extensions<=4.16.0
 
 # Copy any changes here to the conda-forge recipe & setup.py

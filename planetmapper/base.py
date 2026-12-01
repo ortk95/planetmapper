@@ -12,16 +12,12 @@ from typing import (
     Concatenate,
     Literal,
     ParamSpec,
+    Self,
     TypeAlias,
     TypeVar,
     cast,
     overload,
 )
-
-try:
-    from typing import Self
-except ImportError:
-    from typing_extensions import Self
 
 import astropy.time
 import numpy as np

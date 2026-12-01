@@ -51,7 +51,7 @@ setuptools.setup(
         # https://github.com/conda-forge/planetmapper-feedstock/
         'console_scripts': ['planetmapper=planetmapper.cli:main'],
     },
-    python_requires='>=3.10.0',
+    python_requires='>=3.11.0',
     install_requires=[
         # Copy any changes here to the conda-forge recipe & requirements.txt
         'astropy',
@@ -63,7 +63,6 @@ setuptools.setup(
         'photutils',
         'tqdm',
         'pyproj',
-        'typing-extensions',
     ],
     keywords=[
         'planetmapper',
@@ -78,7 +77,6 @@ setuptools.setup(
     classifiers=[
         'Development Status :: 5 - Production/Stable',
         'License :: OSI Approved :: MIT License',
-        'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
         'Programming Language :: Python :: 3.13',
