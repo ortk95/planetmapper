@@ -1,10 +1,10 @@
-astropy<=8.0.1
+astropy<=8.0.3
 matplotlib<=3.11.2
-numpy<=2.5.3
-Pillow<=12.3.0
-spiceypy<=8.2.0
+numpy<=2.5.5
+Pillow<=13.0.0
+spiceypy<=8.4.0
 scipy<=1.18.1
-photutils<=3.0.0
+photutils<=3.1.1
 tqdm<=4.70.1
 pyproj<=3.8.0
 typing-extensions<=4.16.0
