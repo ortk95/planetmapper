@@ -126,7 +126,7 @@ To fix this, you can enable X11 forwarding by adding the `-X` option to your SSH
 
 `X Error` crash when running graphical user interface over SSH on macOS
 -----------------------------------------------------------------------
-Recent versions of XQuartz `appear to have a font handling bug <https://github.com/XQuartz/XQuartz/issues/216>`_ which can cause PlanetMapper to crash when running the user interface over an SSH connection using X11 forwarding: ::
+Old versions of XQuartz `had a font handling bug <https://github.com/XQuartz/XQuartz/issues/216#issuecomment-5306179783>`_ which caused PlanetMapper to crash when running the user interface over an SSH connection using X11 forwarding: ::
 
     X Error of failed request:  BadValue (integer parameter out of range for operation)
       Major opcode of failed request:  45 (X_OpenFont)
@@ -134,11 +134,13 @@ Recent versions of XQuartz `appear to have a font handling bug <https://github.c
       Serial number of failed request:  3572
       Current serial number in output stream:  3573
 
-As a temporary workaround, you can set the `PLANETMAPPER_USE_X11_FONT_BUGFIX` environment variable to `true` on your remote machine before running PlanetMapper if you experience this issue. You can add the following line to to your `.bash_profile` file to automatically set this environment variable: ::
+This bug was fixed in `XQuartz version 2.8.7 <https://www.xquartz.org/releases/XQuartz-2.8.7.html>`_, so updating to the latest version of XQuartz should fix this issue.
+
+Alternatively, if you need to use an older version of XQuartz and experience this issue, you can set the `PLANETMAPPER_USE_X11_FONT_BUGFIX` environment variable to `true` on your remote machine before running PlanetMapper. You can add the following line to to your `.bash_profile` file to automatically set this environment variable: ::
 
     export PLANETMAPPER_USE_X11_FONT_BUGFIX=true
 
-This tells the PlanetMapper user interface to replace certain characters with ASCII equivalents (e.g. `↑` is replaced with `^`) which seems to prevent the use of the fonts which cause XQuartz to crash. Note that this will make the user interface slightly more ugly, but should not affect functionality. If you are still having issues after trying this workaround, you can `add a comment to the GitHub issue <https://github.com/ortk95/planetmapper/issues/145>`_.
+This tells the PlanetMapper user interface to replace certain characters with ASCII equivalents (e.g. `↑` is replaced with `^`), which seems to prevent the use of the fonts which cause XQuartz to crash. Note that this will make the user interface slightly more ugly, but should not affect functionality. If you are still having issues after trying this workaround, you can `add a comment to the GitHub issue <https://github.com/ortk95/planetmapper/issues/145>`_.
 
 
 .. _matplotlib backend error:
