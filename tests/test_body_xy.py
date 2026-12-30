@@ -1369,6 +1369,475 @@ class TestBodyXY(common_testing.BaseTestCase):
                     equal_nan=True,
                 )
 
+    @patch('builtins.print')
+    def test_interpolate_xy(self, mock_print: MagicMock):
+        self.body.set_img_size(6, 5)
+        self.body.set_disc_params(2.75, 1.3, 2.3, 45.678)
+        image = np.array(
+            [
+                [0.0, 100.0, -1.0, 2.2, 3.3, 4.4],
+                [0.0, 75.0, 999.0, 50.0, 1.0, 123.456789],
+                [0.0, 25.0, 0.0, 123.45, nan, 3],
+                [0.0, 0.123, 0.0, 3.0, 0.1, nan],
+                [100.0, -100.0, 100.0, -100.0, 100.0, nan],
+            ]
+        )
+
+        # Matches map_img across all interpolation methods and kwargs
+        x_map = self.body.get_x_map(degree_interval=45)
+        y_map = self.body.get_y_map(degree_interval=45)
+        method_cases: list[dict] = [
+            {'interpolation': 'nearest'},
+            {'interpolation': 'linear'},
+            {'interpolation': 'quadratic'},
+            {'interpolation': 'cubic'},
+            {'interpolation': 1},
+            {'interpolation': (1, 2)},
+            {'interpolation': 'smooth'},
+            {'interpolation': 'linear', 'propagate_nan': False},
+            {'interpolation': 'smooth', 'propagate_nan': False},
+            {'interpolation': 'linear', 'spline_smoothing': 2.5},
+            {
+                'interpolation': 'smooth',
+                'smooth_oversample_by': 10,
+                'smooth_max_oversampled_img_size': 100,
+            },
+        ]
+        for kwargs in method_cases:
+            with self.subTest('matches map_img', kwargs=kwargs):
+                self.assertArraysEqual(
+                    self.body.interpolate_xy(image, x_map, y_map, **kwargs),
+                    self.body.map_img(image, degree_interval=45, **kwargs),
+                    equal_nan=True,
+                )
+
+        # Scalar coordinates on 2D image return Python float
+        for interp in ('nearest', 'linear', 'quadratic', 'cubic', (1, 2), 'smooth'):
+            with self.subTest('scalar pixel centre', interpolation=interp):
+                val = self.body.interpolate_xy(
+                    image,
+                    2,
+                    1,
+                    interpolation=interp,  # type: ignore
+                )
+                self.assertIsInstance(val, float)
+                self.assertAlmostEqual(val, image[1, 2])
+
+        # Exact bilinear check at a subpixel point (no adjacent NaNs)
+        val_sub = self.body.interpolate_xy(image, 1.5, 0.5, interpolation='linear')
+        self.assertIsInstance(val_sub, float)
+        self.assertAlmostEqual(val_sub, np.mean(image[0:2, 1:3]))
+
+        # NumPy scalar inputs also return Python float
+        self.assertIsInstance(
+            self.body.interpolate_xy(image, np.float64(1.5), np.int64(1)),
+            float,
+        )
+
+        # 0-d array inputs return 0-d ndarray
+        val_0d = self.body.interpolate_xy(image, np.array(1.5), np.array(0.5))
+        self.assertIsInstance(val_0d, np.ndarray)
+        self.assertEqual(val_0d.shape, ())
+        self.assertAlmostEqual(float(val_0d), val_sub)
+
+        # Edge coordinates inside image frame (-0.5, nx-0.5) but outside pixel centres
+        self.assertEqual(
+            self.body.interpolate_xy(image, -0.25, 0.0, interpolation='nearest'),
+            image[0, 0],
+        )
+        self.assertEqual(
+            self.body.interpolate_xy(image, 5.25, 0.0, interpolation='nearest'),
+            image[0, 5],
+        )
+        for interp in ('linear', 'smooth'):
+            with self.subTest(
+                'outside convex hull propagate_nan', interpolation=interp
+            ):
+                self.assertTrue(
+                    np.isnan(
+                        self.body.interpolate_xy(
+                            image,
+                            -0.25,
+                            0.0,
+                            interpolation=interp,  # type: ignore
+                            propagate_nan=True,
+                        )
+                    )
+                )
+        self.assertTrue(
+            np.isfinite(
+                self.body.interpolate_xy(
+                    image, -0.25, 0.0, interpolation='linear', propagate_nan=False
+                )
+            )
+        )
+
+        # Point adjacent to a NaN pixel propagates NaN only when propagate_nan=True
+        for interp in ('linear', 'smooth'):
+            with self.subTest('adjacent nan', interpolation=interp):
+                self.assertTrue(
+                    np.isnan(
+                        self.body.interpolate_xy(
+                            image,
+                            3.5,
+                            2.5,
+                            interpolation=interp,  # type: ignore
+                            propagate_nan=True,
+                        )
+                    )
+                )
+                self.assertTrue(
+                    np.isfinite(
+                        self.body.interpolate_xy(
+                            image,
+                            3.5,
+                            2.5,
+                            interpolation=interp,  # type: ignore
+                            propagate_nan=False,
+                        )
+                    )
+                )
+
+        # Out-of-frame and non-finite scalar coordinates return float('nan')
+        oob_points = [
+            (-0.5, 1.0),
+            (5.5, 1.0),
+            (1.0, -0.5),
+            (1.0, 4.5),
+            (-10.0, 1.0),
+            (10.0, 1.0),
+            (nan, 1.0),
+            (1.0, nan),
+            (inf, 1.0),
+            (1.0, -inf),
+        ]
+        for x_oob, y_oob in oob_points:
+            for interp in ('nearest', 'linear', 'smooth'):
+                with self.subTest('oob scalar', x=x_oob, y=y_oob, interpolation=interp):
+                    res = self.body.interpolate_xy(
+                        image,
+                        x_oob,
+                        y_oob,
+                        interpolation=interp,  # type: ignore
+                    )
+                    self.assertIsInstance(res, float)
+                    self.assertTrue(np.isnan(res))
+
+        # All-NaN image returns NaN for valid scalar coordinates
+        for interp in ('nearest', 'linear', 'smooth'):
+            with self.subTest('all-nan image scalar', interpolation=interp):
+                self.assertTrue(
+                    np.isnan(
+                        self.body.interpolate_xy(
+                            image * np.nan,
+                            1.5,
+                            1.5,
+                            interpolation=interp,  # type: ignore
+                        )
+                    )
+                )
+
+        # Array broadcasting (1D, 2D, 3D, scalar+array, empty, all-NaN)
+        xs_b = np.array([[0.5], [1.5]])
+        ys_b = np.array([0.5, 1.5, 2.5])
+        broadcast_out = self.body.interpolate_xy(image, xs_b, ys_b)
+        self.assertEqual(broadcast_out.shape, (2, 3))
+        for i, xv in enumerate([0.5, 1.5]):
+            for j, yv in enumerate([0.5, 1.5, 2.5]):
+                self.assertAlmostEqual(
+                    broadcast_out[i, j],
+                    self.body.interpolate_xy(image, xv, yv),
+                )
+
+        mixed_x = self.body.interpolate_xy(image, np.array([0.5, 1.5, 10.0]), 0.5)
+        self.assertEqual(mixed_x.shape, (3,))
+        self.assertAlmostEqual(mixed_x[0], self.body.interpolate_xy(image, 0.5, 0.5))
+        self.assertAlmostEqual(mixed_x[1], self.body.interpolate_xy(image, 1.5, 0.5))
+        self.assertTrue(np.isnan(mixed_x[2]))
+
+        mixed_y = self.body.interpolate_xy(image, 0.5, np.array([0.5, nan, 1.5]))
+        self.assertEqual(mixed_y.shape, (3,))
+        self.assertAlmostEqual(mixed_y[0], self.body.interpolate_xy(image, 0.5, 0.5))
+        self.assertTrue(np.isnan(mixed_y[1]))
+        self.assertAlmostEqual(mixed_y[2], self.body.interpolate_xy(image, 0.5, 1.5))
+
+        # 3D coordinate array
+        x_3d = np.full((2, 2, 2), 1.5)
+        y_3d = np.full((2, 2, 2), 0.5)
+        y_3d[1, 0, 1] = nan
+        out_3d = self.body.interpolate_xy(image, x_3d, y_3d)
+        self.assertEqual(out_3d.shape, (2, 2, 2))
+        self.assertTrue(np.isnan(out_3d[1, 0, 1]))
+        self.assertAlmostEqual(out_3d[0, 0, 0], val_sub)
+
+        # Empty and all-NaN / all-oob coordinate arrays across all methods
+        for interp in ('nearest', 'linear', 'smooth'):
+            with self.subTest('empty coords', interpolation=interp):
+                empty_out = self.body.interpolate_xy(
+                    image,
+                    np.empty((0, 3)),
+                    np.empty((0, 3)),
+                    interpolation=interp,  # type: ignore
+                )
+                self.assertEqual(empty_out.shape, (0, 3))
+            with self.subTest('all-nan coords', interpolation=interp):
+                nan_out = self.body.interpolate_xy(
+                    image,
+                    np.array([nan, -1.0, 2.0]),
+                    np.array([1.0, 1.0, nan]),
+                    interpolation=interp,  # type: ignore
+                )
+                self.assertEqual(nan_out.shape, (3,))
+                self.assertTrue(np.all(np.isnan(nan_out)))
+
+        # Verify spline interpolator is constructed only once for array queries
+        with patch(
+            'scipy.interpolate.RectBivariateSpline',
+            wraps=scipy.interpolate.RectBivariateSpline,
+        ) as mock_spline:
+            self.body.interpolate_xy(
+                image,
+                np.linspace(0.2, 2.8, 12),
+                np.linspace(0.2, 2.8, 12),
+                interpolation='cubic',
+            )
+            self.assertEqual(mock_spline.call_count, 1)
+
+        # 3D cube support (scalar, 0-d array, 1D array, all-oob, empty cube)
+        factors = [1.0, -2.5, 0.5, np.nan]
+        cube = np.array([image * f for f in factors])
+        for interp in ('nearest', 'linear', 'cubic', 'smooth'):
+            with self.subTest('cube scalar', interpolation=interp):
+                spec = self.body.interpolate_xy(
+                    cube,
+                    1.5,
+                    0.5,
+                    interpolation=interp,  # type: ignore
+                )
+                self.assertIsInstance(spec, np.ndarray)
+                self.assertEqual(spec.shape, (len(factors),))
+                expected_spec = np.array(
+                    [
+                        self.body.interpolate_xy(
+                            s,
+                            1.5,
+                            0.5,
+                            interpolation=interp,  # type: ignore
+                        )
+                        for s in cube
+                    ]
+                )
+                self.assertArraysEqual(spec, expected_spec, equal_nan=True)
+
+        spec_0d = self.body.interpolate_xy(cube, np.array(1.5), np.array(0.5))
+        self.assertEqual(spec_0d.shape, (len(factors),))
+        self.assertArraysEqual(
+            spec_0d, self.body.interpolate_xy(cube, 1.5, 0.5), equal_nan=True
+        )
+
+        cube_1d = self.body.interpolate_xy(
+            cube, np.array([1.5, -5.0, 2.0]), np.array([0.5, 0.5, 1.0])
+        )
+        self.assertEqual(cube_1d.shape, (len(factors), 3))
+        for idx, s in enumerate(cube):
+            self.assertArraysEqual(
+                cube_1d[idx],
+                self.body.interpolate_xy(
+                    s, np.array([1.5, -5.0, 2.0]), np.array([0.5, 0.5, 1.0])
+                ),
+                equal_nan=True,
+            )
+
+        cube_oob = self.body.interpolate_xy(cube, -10.0, 1.0)
+        self.assertEqual(cube_oob.shape, (len(factors),))
+        self.assertTrue(np.all(np.isnan(cube_oob)))
+
+        empty_cube = np.empty((0, 5, 6))
+        self.assertEqual(self.body.interpolate_xy(empty_cube, 1.5, 0.5).shape, (0,))
+        self.assertEqual(
+            self.body.interpolate_xy(
+                empty_cube, np.array([1.0, 2.0]), np.array([1.0, 2.0])
+            ).shape,
+            (0, 2),
+        )
+
+        # warn_nan
+        self.body.interpolate_xy(image, 1.5, 0.5, interpolation='linear', warn_nan=True)
+        mock_print.assert_called_once()
+        mock_print.reset_mock()
+
+        # Validation errors
+        with self.assertRaises(ValueError):
+            self.body.interpolate_xy(image, 1.0, 1.0, interpolation='<<<test>>>')  # type: ignore
+        with self.assertRaises(ValueError):
+            self.body.interpolate_xy(image, -10.0, 1.0, interpolation=True)  # type: ignore
+        with self.assertRaises(ValueError):
+            self.body.interpolate_xy(np.ones((3, 4)), 1.0, 1.0)
+        with self.assertRaises(ValueError):
+            self.body.interpolate_xy(np.ones((0, 3, 4)), 1.0, 1.0)
+        with self.assertRaises(ValueError):
+            self.body.interpolate_xy(np.ones((2, 3, 4, 5)), 1.0, 1.0)
+        with self.assertRaises(ValueError):
+            self.body.interpolate_xy(image, np.zeros(2), np.zeros(3))
+
+        self.body.set_img_size(15, 10)
+
+    def test_interpolate_lonlat(self):
+        self.body.set_img_size(6, 5)
+        self.body.set_disc_params(2.75, 1.3, 2.3, 45.678)
+        image = np.array(
+            [
+                [0.0, 100.0, -1.0, 2.2, 3.3, 4.4],
+                [0.0, 75.0, 999.0, 50.0, 1.0, 123.456789],
+                [0.0, 25.0, 0.0, 123.45, nan, 3],
+                [0.0, 0.123, 0.0, 3.0, 0.1, nan],
+                [100.0, -100.0, 100.0, -100.0, 100.0, nan],
+            ]
+        )
+
+        # Single visible point matches map_img(projection='manual') and interpolate_xy
+        lon_vis = self.body.subpoint_lon
+        lat_vis = self.body.subpoint_lat
+        x_vis, y_vis = self.body.lonlat2xy(lon_vis, lat_vis)
+        for interp in ('nearest', 'linear', 'quadratic', 'cubic', (1, 2), 'smooth'):
+            with self.subTest('scalar visible', interpolation=interp):
+                val = self.body.interpolate_lonlat(
+                    image,
+                    lon_vis,
+                    lat_vis,
+                    interpolation=interp,  # type: ignore
+                )
+                self.assertIsInstance(val, float)
+                expected_xy = self.body.interpolate_xy(
+                    image,
+                    x_vis,
+                    y_vis,
+                    interpolation=interp,  # type: ignore
+                )
+                expected_map = self.body.map_img(
+                    image,
+                    projection='manual',
+                    lon_coords=np.asarray([lon_vis]),
+                    lat_coords=np.asarray([lat_vis]),
+                    interpolation=interp,  # type: ignore
+                )[0, 0]
+                self.assertAlmostEqual(val, expected_xy)
+                self.assertAlmostEqual(val, expected_map)
+
+        # Far side (not visible) returns NaN by default, finite when not_visible_nan=False
+        lon_hidden = (lon_vis + 180.0) % 360.0
+        hidden_default = self.body.interpolate_lonlat(image, lon_hidden, lat_vis)
+        self.assertIsInstance(hidden_default, float)
+        self.assertTrue(np.isnan(hidden_default))
+
+        hidden_visible_false = self.body.interpolate_lonlat(
+            image, lon_hidden, lat_vis, not_visible_nan=False
+        )
+        self.assertIsInstance(hidden_visible_false, float)
+        self.assertTrue(np.isfinite(hidden_visible_false))
+        xh, yh = self.body.lonlat2xy(lon_hidden, lat_vis, not_visible_nan=False)
+        self.assertAlmostEqual(
+            hidden_visible_false, self.body.interpolate_xy(image, xh, yh)
+        )
+
+        # Altitude and planetocentric options forward to lonlat2xy
+        lon_off = (lon_vis + 25.0) % 360.0
+        lat_off = 30.0
+        val_alt = self.body.interpolate_lonlat(image, lon_off, lat_off, alt=5000.0)
+        xa, ya = self.body.lonlat2xy(lon_off, lat_off, alt=5000.0)
+        self.assertAlmostEqual(val_alt, self.body.interpolate_xy(image, xa, ya))
+        self.assertNotAlmostEqual(
+            val_alt, self.body.interpolate_lonlat(image, lon_off, lat_off)
+        )
+
+        val_centric = self.body.interpolate_lonlat(
+            image, lon_off, lat_off, planetocentric=True
+        )
+        xc, yc = self.body.lonlat2xy(lon_off, lat_off, planetocentric=True)
+        self.assertAlmostEqual(val_centric, self.body.interpolate_xy(image, xc, yc))
+        self.assertNotAlmostEqual(
+            val_centric, self.body.interpolate_lonlat(image, lon_off, lat_off)
+        )
+
+        # Non-finite scalar lon/lat returns float('nan')
+        self.assertTrue(np.isnan(self.body.interpolate_lonlat(image, nan, lat_vis)))
+        self.assertTrue(np.isnan(self.body.interpolate_lonlat(image, lon_vis, nan)))
+
+        # 2D grid matches map_img(projection='manual') closely (within fp rounding)
+        lons, lats = np.meshgrid(np.linspace(100, 250, 3), np.linspace(10, 80, 4))
+        for interp in ('nearest', 'linear', 'smooth'):
+            with self.subTest('2d grid', interpolation=interp):
+                self.assertArraysClose(
+                    self.body.interpolate_lonlat(
+                        image,
+                        lons,
+                        lats,
+                        interpolation=interp,  # type: ignore
+                    ),
+                    self.body.map_img(
+                        image,
+                        projection='manual',
+                        lon_coords=lons,
+                        lat_coords=lats,
+                        interpolation=interp,  # type: ignore
+                    ),
+                    equal_nan=True,
+                )
+
+        # Mixed scalar + array broadcasting
+        lon_1d = np.array([lon_vis, lon_hidden, lon_off])
+        res_mixed = self.body.interpolate_lonlat(image, lon_1d, lat_vis)
+        self.assertEqual(res_mixed.shape, (3,))
+        self.assertAlmostEqual(
+            res_mixed[0], self.body.interpolate_lonlat(image, lon_vis, lat_vis)
+        )
+        self.assertTrue(np.isnan(res_mixed[1]))
+        self.assertAlmostEqual(
+            res_mixed[2], self.body.interpolate_lonlat(image, lon_off, lat_vis)
+        )
+
+        # Empty coordinate arrays do not raise from np.nditer
+        empty_lonlat = self.body.interpolate_lonlat(image, np.array([]), np.array([]))
+        self.assertEqual(empty_lonlat.shape, (0,))
+
+        # 3D cube support with scalar and array lon/lat
+        cube = np.array([image, image * 2.0, image * -0.5])
+        cube_scalar = self.body.interpolate_lonlat(cube, lon_vis, lat_vis)
+        self.assertEqual(cube_scalar.shape, (3,))
+        self.assertArraysEqual(
+            cube_scalar,
+            [self.body.interpolate_lonlat(s, lon_vis, lat_vis) for s in cube],
+            equal_nan=True,
+        )
+
+        cube_hidden = self.body.interpolate_lonlat(cube, lon_hidden, lat_vis)
+        self.assertEqual(cube_hidden.shape, (3,))
+        self.assertTrue(np.all(np.isnan(cube_hidden)))
+
+        cube_grid = self.body.interpolate_lonlat(cube, lon_1d, lat_vis)
+        self.assertEqual(cube_grid.shape, (3, 3))
+        for idx, s in enumerate(cube):
+            self.assertArraysEqual(
+                cube_grid[idx],
+                self.body.interpolate_lonlat(s, lon_1d, lat_vis),
+                equal_nan=True,
+            )
+
+        # Validation errors
+        with self.assertRaises(ValueError):
+            self.body.interpolate_lonlat(np.ones((3, 4)), lon_vis, lat_vis)
+        with self.assertRaises(ValueError):
+            self.body.interpolate_lonlat(
+                image,
+                lon_vis,
+                lat_vis,
+                interpolation='<<<test>>>',  # type: ignore
+            )
+        with self.assertRaises(ValueError):
+            self.body.interpolate_lonlat(image, np.zeros(2), np.zeros(3))
+
+        self.body.set_img_size(15, 10)
+
     def test_pchip_interpolator(self):
         nx = 123
         ny = 132

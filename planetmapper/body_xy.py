@@ -2,6 +2,7 @@ import datetime
 import functools
 import io
 import math
+import numbers
 import warnings
 from collections.abc import Iterator
 from typing import (
@@ -11,9 +12,11 @@ from typing import (
     NamedTuple,
     Protocol,
     Self,
+    TypeAlias,
     TypedDict,
     Unpack,
     cast,
+    overload,
 )
 
 import matplotlib.patches
@@ -71,6 +74,13 @@ class MapKwargs(TypedDict, total=False):
 
 
 _MapKwargs = MapKwargs  # keep for backward compatibility
+
+_InterpolationMethod: TypeAlias = (
+    Literal['nearest', 'smooth', 'linear', 'quadratic', 'cubic'] | int | tuple[int, int]
+)
+_ResolvedInterpolationMethod: TypeAlias = (
+    Literal['nearest', 'smooth'] | int | tuple[int, int]
+)
 
 
 class _BackplaneMapGetter(Protocol):
@@ -1416,11 +1426,7 @@ class BodyXY(Body):
         self,
         img: np.ndarray,
         *,
-        interpolation: (
-            Literal['nearest', 'smooth', 'linear', 'quadratic', 'cubic']
-            | int
-            | tuple[int, int]
-        ) = 'linear',
+        interpolation: _InterpolationMethod = 'linear',
         propagate_nan: bool = True,
         warn_nan: bool = False,
         spline_smoothing: float = 0,
@@ -1477,7 +1483,8 @@ class BodyXY(Body):
             `Click here to see examples of the different interpolation methods.
             <https://github.com/ortk95/planetmapper/pull/583>`_
 
-        See also :func:`plot_map` and :func:`Observation.get_mapped_data`.
+        See also :func:`interpolate_xy`, :func:`interpolate_lonlat`, :func:`plot_map`
+        and :func:`Observation.get_mapped_data`.
 
         Usage examples: ::
 
@@ -1563,104 +1570,464 @@ class BodyXY(Body):
             values were always replaced with 0.
         """
         # Any updates to signature should be reflected in:
-        # - self.map_img array function below
+        # - self.interpolate_xy & self.interpolate_lonlat
         # - Observation.get_mapped_data & Observation._get_mapped_data
         # - Observation.save_mapped_observation
         # - Observation._add_map_header_metadata
 
-        img = np.asarray(img)
-        if img.ndim == 3:
-            return np.array(
-                [
-                    self.map_img(
-                        img_slice,
-                        interpolation=interpolation,
-                        spline_smoothing=spline_smoothing,
-                        propagate_nan=propagate_nan,
-                        warn_nan=warn_nan,
-                        smooth_oversample_by=smooth_oversample_by,
-                        smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
-                        **map_kwargs,
-                    )
-                    for img_slice in img
-                ]
-            )
-        if img.shape != (self._ny, self._nx):
-            raise ValueError(
-                f'The input `img` shape {img.shape!r} is inconsistent with '
-                f'the body\'s image size (ny={self._ny}, nx={self._nx})'
-            )
-
+        img = self._validate_img_for_interpolation(img)
+        self._resolve_interpolation_method(interpolation)
         x_map = self.get_x_map(**map_kwargs)
         y_map = self.get_y_map(**map_kwargs)
-        projected = self._make_empty_map(**map_kwargs)
+        return self.interpolate_xy(
+            img,
+            x_map,
+            y_map,
+            interpolation=interpolation,
+            propagate_nan=propagate_nan,
+            warn_nan=warn_nan,
+            spline_smoothing=spline_smoothing,
+            smooth_oversample_by=smooth_oversample_by,
+            smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
+        )
 
-        spline_k = {'linear': 1, 'quadratic': 2, 'cubic': 3}
-        if interpolation in spline_k:  # pylint: disable=consider-using-get
-            interpolation = spline_k[interpolation]
+    @overload
+    def interpolate_xy(
+        self,
+        img: np.ndarray,
+        x: np.ndarray,
+        y: float | np.ndarray,
+        *,
+        interpolation: _InterpolationMethod = ...,
+        propagate_nan: bool = ...,
+        warn_nan: bool = ...,
+        spline_smoothing: float = ...,
+        smooth_oversample_by: int = ...,
+        smooth_max_oversampled_img_size: int = ...,
+    ) -> np.ndarray: ...
 
-        if interpolation == 'nearest':
-            self._do_nearest_interpolation(
-                img=img,
-                x_map=x_map,
-                y_map=y_map,
-                projected=projected,
+    @overload
+    def interpolate_xy(
+        self,
+        img: np.ndarray,
+        x: float | np.ndarray,
+        y: np.ndarray,
+        *,
+        interpolation: _InterpolationMethod = ...,
+        propagate_nan: bool = ...,
+        warn_nan: bool = ...,
+        spline_smoothing: float = ...,
+        smooth_oversample_by: int = ...,
+        smooth_max_oversampled_img_size: int = ...,
+    ) -> np.ndarray: ...
+
+    @overload
+    def interpolate_xy(
+        self,
+        img: np.ndarray,
+        x: float,
+        y: float,
+        *,
+        interpolation: _InterpolationMethod = ...,
+        propagate_nan: bool = ...,
+        warn_nan: bool = ...,
+        spline_smoothing: float = ...,
+        smooth_oversample_by: int = ...,
+        smooth_max_oversampled_img_size: int = ...,
+    ) -> float | np.ndarray: ...
+
+    def interpolate_xy(
+        self,
+        img: np.ndarray,
+        x: float | np.ndarray,
+        y: float | np.ndarray,
+        *,
+        interpolation: _InterpolationMethod = 'linear',
+        propagate_nan: bool = True,
+        warn_nan: bool = False,
+        spline_smoothing: float = 0,
+        smooth_oversample_by: int = 5,
+        smooth_max_oversampled_img_size: int = 10_000,
+    ) -> float | np.ndarray:
+        """
+        Interpolate values from an observed image or data cube at specified `image pixel
+        coordinates`_.
+
+        The input coordinates can either be floats or NumPy arrays of values. If both
+        `x` and `y` are floats and `img` is a 2D image, a single float is returned. If
+        either `x` or `y` is an array, the coordinates are `broadcast together
+        <https://numpy.org/doc/stable/user/basics.broadcasting.html>`_ and an array of
+        interpolated values with the broadcast shape is returned. If `img` is a 3D data
+        cube, each slice in the cube is interpolated and an array with shape
+        `(n_slices, *coord_shape)` is returned (a 1D array of length `n_slices` when `x`
+        and `y` are floats).
+
+        Coordinates outside the image frame (see `(-0.5, nx - 0.5)` and
+        `(-0.5, ny - 0.5)`) or non-finite coordinates evaluate to NaN.
+
+        See :func:`map_img` for details of the available interpolation methods and
+        parameters, and :func:`interpolate_lonlat` for interpolating directly using
+        longitude/latitude coordinates.
+
+        Args:
+            img: Observed 2D image with shape `(ny, nx)` or 3D data cube with shape
+                `(n_slices, ny, nx)`.
+            x: Image pixel coordinate(s) in the x direction.
+            y: Image pixel coordinate(s) in the y direction.
+            interpolation: Interpolation method to use. See :func:`map_img` for details.
+            propagate_nan: Passed to the interpolation routine. See :func:`map_img` for
+                details.
+            warn_nan: Print warning if any values in `img` are NaN when spline
+                interpolation is used.
+            spline_smoothing: Smoothing factor passed to `RectBivariateSpline` when
+                spline interpolation is used.
+            smooth_oversample_by: Oversampling factor used when
+                `interpolation='smooth'`.
+            smooth_max_oversampled_img_size: Maximum oversampled image size allowed
+                when `interpolation='smooth'`.
+
+        Returns:
+            Interpolated value(s) from `img` at `(x, y)`. Locations outside the image
+            frame or with NaN coordinates have a value of NaN.
+
+        Raises:
+            ValueError: if `img` shape is inconsistent with the body's image size, if
+                `interpolation` is unknown, or if `x` and `y` cannot be broadcast
+                together.
+        """
+        img = self._validate_img_for_interpolation(img)
+        resolved_interpolation = self._resolve_interpolation_method(interpolation)
+
+        numeric_types = (float, numbers.Real)
+        is_scalar = isinstance(x, numeric_types) and isinstance(y, numeric_types)
+        if is_scalar:
+            x_arr = np.asarray(x, dtype=float)
+            y_arr = np.asarray(y, dtype=float)
+        else:
+            x_arr, y_arr = np.broadcast_arrays(
+                np.asarray(x, dtype=float), np.asarray(y, dtype=float)
             )
-        elif isinstance(interpolation, int | tuple):
-            self._do_spline_interpolation(
+
+        valid = (
+            (-0.5 < x_arr)
+            & (x_arr < self._nx - 0.5)
+            & (-0.5 < y_arr)
+            & (y_arr < self._ny - 0.5)
+        )
+
+        if img.ndim == 3:
+            out_cube = np.full((img.shape[0], *x_arr.shape), np.nan, dtype=float)
+            if np.any(valid):
+                x_vals = x_arr[valid]
+                y_vals = y_arr[valid]
+                for idx, img_slice in enumerate(img):
+                    vals = self._interpolate_2d_points(
+                        img=img_slice,
+                        x_vals=x_vals,
+                        y_vals=y_vals,
+                        interpolation=resolved_interpolation,
+                        propagate_nan=propagate_nan,
+                        warn_nan=warn_nan,
+                        spline_smoothing=spline_smoothing,
+                        smooth_oversample_by=smooth_oversample_by,
+                        smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
+                    )
+                    if x_arr.ndim == 0:
+                        out_cube[idx] = vals[0]
+                    else:
+                        out_cube[idx][valid] = vals
+            return out_cube
+
+        if is_scalar:
+            if not bool(valid):
+                return float('nan')
+            return float(
+                self._interpolate_2d_points(
+                    img=img,
+                    x_vals=x_arr[valid],
+                    y_vals=y_arr[valid],
+                    interpolation=resolved_interpolation,
+                    propagate_nan=propagate_nan,
+                    warn_nan=warn_nan,
+                    spline_smoothing=spline_smoothing,
+                    smooth_oversample_by=smooth_oversample_by,
+                    smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
+                )[0]
+            )
+
+        out = np.full(x_arr.shape, np.nan, dtype=float)
+        if np.any(valid):
+            out[valid] = self._interpolate_2d_points(
                 img=img,
-                x_map=x_map,
-                y_map=y_map,
-                projected=projected,
+                x_vals=x_arr[valid],
+                y_vals=y_arr[valid],
+                interpolation=resolved_interpolation,
+                propagate_nan=propagate_nan,
+                warn_nan=warn_nan,
+                spline_smoothing=spline_smoothing,
+                smooth_oversample_by=smooth_oversample_by,
+                smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
+            )
+        return out
+
+    @overload
+    def interpolate_lonlat(
+        self,
+        img: np.ndarray,
+        lon: np.ndarray,
+        lat: float | np.ndarray,
+        *,
+        alt: float = ...,
+        not_visible_nan: bool = ...,
+        planetocentric: bool = ...,
+        interpolation: _InterpolationMethod = ...,
+        propagate_nan: bool = ...,
+        warn_nan: bool = ...,
+        spline_smoothing: float = ...,
+        smooth_oversample_by: int = ...,
+        smooth_max_oversampled_img_size: int = ...,
+    ) -> np.ndarray: ...
+
+    @overload
+    def interpolate_lonlat(
+        self,
+        img: np.ndarray,
+        lon: float | np.ndarray,
+        lat: np.ndarray,
+        *,
+        alt: float = ...,
+        not_visible_nan: bool = ...,
+        planetocentric: bool = ...,
+        interpolation: _InterpolationMethod = ...,
+        propagate_nan: bool = ...,
+        warn_nan: bool = ...,
+        spline_smoothing: float = ...,
+        smooth_oversample_by: int = ...,
+        smooth_max_oversampled_img_size: int = ...,
+    ) -> np.ndarray: ...
+
+    @overload
+    def interpolate_lonlat(
+        self,
+        img: np.ndarray,
+        lon: float,
+        lat: float,
+        *,
+        alt: float = ...,
+        not_visible_nan: bool = ...,
+        planetocentric: bool = ...,
+        interpolation: _InterpolationMethod = ...,
+        propagate_nan: bool = ...,
+        warn_nan: bool = ...,
+        spline_smoothing: float = ...,
+        smooth_oversample_by: int = ...,
+        smooth_max_oversampled_img_size: int = ...,
+    ) -> float | np.ndarray: ...
+
+    def interpolate_lonlat(
+        self,
+        img: np.ndarray,
+        lon: float | np.ndarray,
+        lat: float | np.ndarray,
+        *,
+        alt: float = 0.0,
+        not_visible_nan: bool = True,
+        planetocentric: bool = False,
+        interpolation: _InterpolationMethod = 'linear',
+        propagate_nan: bool = True,
+        warn_nan: bool = False,
+        spline_smoothing: float = 0,
+        smooth_oversample_by: int = 5,
+        smooth_max_oversampled_img_size: int = 10_000,
+    ) -> float | np.ndarray:
+        """
+        Interpolate values from an observed image or data cube at specified
+        `longitude/latitude coordinates`_ on the target body.
+
+        This converts `(lon, lat)` to image pixel coordinates using :func:`lonlat2xy`
+        and then interpolates `img` using :func:`interpolate_xy`.
+
+        The input coordinates can either be floats or NumPy arrays of values. If both
+        `lon` and `lat` are floats and `img` is a 2D image, a single float is returned.
+        If either `lon` or `lat` is an array, the coordinates are `broadcast together
+        <https://numpy.org/doc/stable/user/basics.broadcasting.html>`_ and an array of
+        interpolated values with the broadcast shape is returned. If `img` is a 3D data
+        cube, each slice in the cube is interpolated and an array with shape
+        `(n_slices, *coord_shape)` is returned (a 1D array of length `n_slices` when
+        `lon` and `lat` are floats).
+
+        See also :func:`interpolate_xy`, :func:`lonlat2xy` and :func:`map_img`.
+
+        Args:
+            img: Observed 2D image with shape `(ny, nx)` or 3D data cube with shape
+                `(n_slices, ny, nx)`.
+            lon: Planetographic longitude of point(s) on target body.
+            lat: Planetographic latitude of point(s) on target body.
+            alt: Altitude of point(s) above the surface of the target body in km.
+            not_visible_nan: If `True` (the default), locations that are not visible to
+                the observer evaluate to NaN. Passed to :func:`lonlat2xy`.
+            planetocentric: If `True`, treat the input coordinates as planetocentric
+                rather than planetographic longitude/latitude coordinates. Passed to
+                :func:`lonlat2xy`.
+            interpolation: Interpolation method to use. See :func:`map_img` for details.
+            propagate_nan: Passed to :func:`interpolate_xy`. See :func:`map_img` for
+                details.
+            warn_nan: Print warning if any values in `img` are NaN when spline
+                interpolation is used.
+            spline_smoothing: Smoothing factor passed to `RectBivariateSpline` when
+                spline interpolation is used.
+            smooth_oversample_by: Oversampling factor used when
+                `interpolation='smooth'`.
+            smooth_max_oversampled_img_size: Maximum oversampled image size allowed
+                when `interpolation='smooth'`.
+
+        Returns:
+            Interpolated value(s) from `img` at `(lon, lat)`. Locations that are not
+            visible (when `not_visible_nan=True`) or outside the image frame have a
+            value of NaN.
+
+        Raises:
+            ValueError: if `img` shape is inconsistent with the body's image size, if
+                `interpolation` is unknown, or if `lon` and `lat` cannot be broadcast
+                together.
+        """
+        img = self._validate_img_for_interpolation(img)
+        self._resolve_interpolation_method(interpolation)
+
+        numeric_types = (float, numbers.Real)
+        if isinstance(lon, numeric_types) and isinstance(lat, numeric_types):
+            x, y = self.lonlat2xy(
+                float(lon),
+                float(lat),
+                alt=alt,
+                not_visible_nan=not_visible_nan,
+                planetocentric=planetocentric,
+            )
+            return self.interpolate_xy(
+                img,
+                x,
+                y,
+                interpolation=interpolation,
+                propagate_nan=propagate_nan,
+                warn_nan=warn_nan,
+                spline_smoothing=spline_smoothing,
+                smooth_oversample_by=smooth_oversample_by,
+                smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
+            )
+
+        lon_arr, lat_arr = np.broadcast_arrays(
+            np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
+        )
+        if lon_arr.size == 0:
+            x_arr = np.empty(lon_arr.shape, dtype=float)
+            y_arr = np.empty(lat_arr.shape, dtype=float)
+        else:
+            x_arr, y_arr = self.lonlat2xy(
+                lon_arr,
+                lat_arr,
+                alt=alt,
+                not_visible_nan=not_visible_nan,
+                planetocentric=planetocentric,
+            )
+        return self.interpolate_xy(
+            img,
+            x_arr,
+            y_arr,
+            interpolation=interpolation,
+            propagate_nan=propagate_nan,
+            warn_nan=warn_nan,
+            spline_smoothing=spline_smoothing,
+            smooth_oversample_by=smooth_oversample_by,
+            smooth_max_oversampled_img_size=smooth_max_oversampled_img_size,
+        )
+
+    def _validate_img_for_interpolation(self, img: np.ndarray) -> np.ndarray:
+        img = np.asarray(img)
+        expected_shape = (self._ny, self._nx)
+        if img.ndim == 2 and img.shape == expected_shape:
+            return img
+        if img.ndim == 3 and img.shape[1:] == expected_shape:
+            return img
+        raise ValueError(
+            f'The input `img` shape {img.shape!r} is inconsistent with '
+            f'the body\'s image size (ny={self._ny}, nx={self._nx})'
+        )
+
+    @staticmethod
+    def _resolve_interpolation_method(
+        interpolation: _InterpolationMethod,
+    ) -> _ResolvedInterpolationMethod:
+        spline_k: dict[str, int] = {'linear': 1, 'quadratic': 2, 'cubic': 3}
+        if isinstance(interpolation, str) and interpolation in spline_k:
+            return spline_k[interpolation]
+        if interpolation in ('nearest', 'smooth') or (
+            not isinstance(interpolation, bool)
+            and isinstance(interpolation, int | tuple)
+        ):
+            return cast(_ResolvedInterpolationMethod, interpolation)
+        raise ValueError(f'Unknown interpolation method {interpolation!r}')
+
+    def _interpolate_2d_points(
+        self,
+        *,
+        img: np.ndarray,
+        x_vals: np.ndarray,
+        y_vals: np.ndarray,
+        interpolation: _ResolvedInterpolationMethod,
+        propagate_nan: bool,
+        warn_nan: bool,
+        spline_smoothing: float,
+        smooth_oversample_by: int,
+        smooth_max_oversampled_img_size: int,
+    ) -> np.ndarray:
+        if interpolation == 'nearest':
+            return self._do_nearest_interpolation(
+                img=img,
+                x_vals=x_vals,
+                y_vals=y_vals,
+            )
+        if isinstance(interpolation, int | tuple):
+            return self._do_spline_interpolation(
+                img=img,
+                x_vals=x_vals,
+                y_vals=y_vals,
                 interpolation=interpolation,
                 warn_nan=warn_nan,
                 propagate_nan=propagate_nan,
                 spline_smoothing=spline_smoothing,
             )
-        elif interpolation == 'smooth':
-            self._do_smooth_interpolation(
-                img=img,
-                x_map=x_map,
-                y_map=y_map,
-                projected=projected,
-                propagate_nan=propagate_nan,
-                oversample_by=smooth_oversample_by,
-                max_oversampled_img_size=smooth_max_oversampled_img_size,
-            )
-        else:
-            raise ValueError(f'Unknown interpolation method {interpolation!r}')
-        return projected
+        return self._do_smooth_interpolation(
+            img=img,
+            x_vals=x_vals,
+            y_vals=y_vals,
+            propagate_nan=propagate_nan,
+            oversample_by=smooth_oversample_by,
+            max_oversampled_img_size=smooth_max_oversampled_img_size,
+        )
 
+    @staticmethod
     def _do_nearest_interpolation(
-        self,
         *,
         img: np.ndarray,
-        x_map: np.ndarray,
-        y_map: np.ndarray,
-        projected: np.ndarray,
-    ) -> None:
-        nan_sentinel = -999  # x_map and y_map are always >= 0
-        x_map = np.asarray(np.nan_to_num(np.round(x_map), nan=nan_sentinel), dtype=int)
-        y_map = np.asarray(np.nan_to_num(np.round(y_map), nan=nan_sentinel), dtype=int)
-        for a, b in self._iterate_image(projected.shape):
-            x = x_map[a, b]
-            if x == nan_sentinel:
-                continue
-            y = y_map[a, b]  # y should never be nan when x is not nan
-            projected[a, b] = img[y, x]
+        x_vals: np.ndarray,
+        y_vals: np.ndarray,
+    ) -> np.ndarray:
+        x_idx = np.round(x_vals).astype(int)
+        y_idx = np.round(y_vals).astype(int)
+        return img[y_idx, x_idx].astype(float, copy=False)
 
     def _do_spline_interpolation(
         self,
         *,
         img: np.ndarray,
-        x_map: np.ndarray,
-        y_map: np.ndarray,
-        projected: np.ndarray,
+        x_vals: np.ndarray,
+        y_vals: np.ndarray,
         interpolation: int | tuple[int, int],
         warn_nan: bool,
         propagate_nan: bool,
         spline_smoothing: float,
-    ) -> None:
+    ) -> np.ndarray:
+        out = np.full(x_vals.shape, np.nan, dtype=float)
         if isinstance(interpolation, int):
             kx = ky = interpolation
         else:
@@ -1668,7 +2035,13 @@ class BodyXY(Body):
 
         nans = np.isnan(img)
         if np.all(nans):
-            return
+            return out
+
+        keep: np.ndarray | None = None
+        if propagate_nan:
+            keep = ~self._should_propagate_nan(x_vals, y_vals, nans)
+            if not np.any(keep):
+                return out
 
         img = self._replace_nans_with_interpolated_values(img, warn_nan)
         interpolator = scipy.interpolate.RectBivariateSpline(
@@ -1680,51 +2053,43 @@ class BodyXY(Body):
             s=spline_smoothing,  # type: ignore (docs say s is a float)
         )
 
-        # Collect any coordinates to interpolate in these lists, then perform
-        # the interpolation at the end with a single call to interpolator.ev.
-        # This is directly equivalent to doing the interpolation inside the for
-        # loop with `projected[a, b] = interpolator(y, x).item()`, but can be
-        # much faster for large images.
-        a_vals: list[int] = []
-        b_vals: list[int] = []
-        x_vals: list[float] = []
-        y_vals: list[float] = []
-        for a, b in self._iterate_image(projected.shape):
-            x = x_map[a, b]
-            if math.isnan(x):
-                continue
-            y = y_map[a, b]  # y should never be nan when x is not nan
-            if propagate_nan and self._should_propagate_nan_to_map(x, y, nans):
-                continue
-            a_vals.append(a)
-            b_vals.append(b)
-            x_vals.append(x)
-            y_vals.append(y)
-        projected[a_vals, b_vals] = interpolator.ev(y_vals, x_vals)
+        x_eval = x_vals if keep is None else x_vals[keep]
+        y_eval = y_vals if keep is None else y_vals[keep]
+        interpolated = interpolator.ev(y_eval, x_eval)
+        if keep is None:
+            return np.asarray(interpolated, dtype=float)
+        out[keep] = interpolated
+        return out
 
     def _do_smooth_interpolation(
         self,
         *,
         img: np.ndarray,
-        x_map: np.ndarray,
-        y_map: np.ndarray,
-        projected: np.ndarray,
+        x_vals: np.ndarray,
+        y_vals: np.ndarray,
         propagate_nan: bool,
         oversample_by: int,
         max_oversampled_img_size: int,
         limit_padding: float = 5.0,
-    ) -> None:
+    ) -> np.ndarray:
+        out = np.full(x_vals.shape, np.nan, dtype=float)
         nans = np.isnan(img)
         if np.all(nans):
-            return
+            return out
 
-        xlim = (np.nanmin(x_map), np.nanmax(x_map))
-        ylim = (np.nanmin(y_map), np.nanmax(y_map))
+        keep: np.ndarray | None = None
+        if propagate_nan:
+            keep = ~self._should_propagate_nan(x_vals, y_vals, nans)
+            if not np.any(keep):
+                return out
+
+        xlim = (float(np.min(x_vals)), float(np.max(x_vals)))
+        ylim = (float(np.min(y_vals)), float(np.max(y_vals)))
 
         def get_xy_pchip(
             original: np.ndarray, limits: tuple[float, float]
         ) -> np.ndarray:
-            # Trim down to only use the part of the of the original arrays near the
+            # Trim down to only use the part of the original arrays near the
             # points of interest for efficiency
             original = original[
                 (original >= limits[0] - limit_padding)
@@ -1767,27 +2132,13 @@ class BodyXY(Body):
             method='linear',
         )
 
-        # Collect any coordinates to interpolate in these lists, then perform
-        # the interpolation at the end with a single call to interpolator.ev.
-        # This is directly equivalent to doing the interpolation inside the for
-        # loop with `projected[a, b] = interpolator(y, x).item()`, but can be
-        # much faster for large images.
-        a_vals: list[int] = []
-        b_vals: list[int] = []
-        x_vals: list[float] = []
-        y_vals: list[float] = []
-        for a, b in self._iterate_image(projected.shape):
-            x = x_map[a, b]
-            if math.isnan(x):
-                continue
-            y = y_map[a, b]  # y should never be nan when x is not nan
-            if propagate_nan and self._should_propagate_nan_to_map(x, y, nans):
-                continue
-            a_vals.append(a)
-            b_vals.append(b)
-            x_vals.append(x)
-            y_vals.append(y)
-        projected[a_vals, b_vals] = interpolator((y_vals, x_vals))
+        x_eval = x_vals if keep is None else x_vals[keep]
+        y_eval = y_vals if keep is None else y_vals[keep]
+        interpolated = interpolator((y_eval, x_eval))
+        if keep is None:
+            return np.asarray(interpolated, dtype=float)
+        out[keep] = interpolated
+        return out
 
     @staticmethod
     def _pchip_grid_interp2d(
@@ -1853,18 +2204,29 @@ class BodyXY(Body):
             final[:, j] = interpolator(ys)
         return final
 
-    def _should_propagate_nan_to_map(
-        self, x: float, y: float, nans: np.ndarray
-    ) -> bool:
+    def _should_propagate_nan(
+        self, x_vals: np.ndarray, y_vals: np.ndarray, nans: np.ndarray
+    ) -> np.ndarray:
         # Test if any of the four surrounding integer pixels in the image are NaN or if
         # outside the convex hull of pixel centres
-        if x < 0.0 or y < 0.0 or x > self._nx - 1 or y > self._ny - 1:
-            return True
-        x0 = max(math.floor(x), 0)
-        x1 = min(math.ceil(x), self._nx - 1)
-        y0 = max(math.floor(y), 0)
-        y1 = min(math.ceil(y), self._ny - 1)
-        return nans[y0, x0] or nans[y0, x1] or nans[y1, x0] or nans[y1, x1]
+        propagate = (
+            (x_vals < 0.0)
+            | (y_vals < 0.0)
+            | (x_vals > self._nx - 1)
+            | (y_vals > self._ny - 1)
+        )
+        inside = ~propagate
+        if np.any(inside):
+            xi = x_vals[inside]
+            yi = y_vals[inside]
+            x0 = np.clip(np.floor(xi).astype(int), 0, self._nx - 1)
+            x1 = np.clip(np.ceil(xi).astype(int), 0, self._nx - 1)
+            y0 = np.clip(np.floor(yi).astype(int), 0, self._ny - 1)
+            y1 = np.clip(np.ceil(yi).astype(int), 0, self._ny - 1)
+            propagate[inside] = (
+                nans[y0, x0] | nans[y0, x1] | nans[y1, x0] | nans[y1, x1]
+            )
+        return propagate
 
     def _xy_in_image_frame(self, x: float, y: float) -> bool:
         return (-0.5 < x < self._nx - 0.5) and (-0.5 < y < self._ny - 0.5)
